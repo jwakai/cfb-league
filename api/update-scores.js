@@ -132,6 +132,20 @@ async function fetchWeekGames(year, week, seasontype) {
   }
 }
 
+
+// Supabase returns max 1000 rows per request — page through everything
+async function fetchAllIds(supabase, table, season) {
+  const out = []
+  for (let from = 0; ; from += 1000) {
+    const { data, error } = await supabase.from(table).select('game_id')
+      .eq('season', season).order('game_id').range(from, from + 999)
+    if (error) throw error
+    out.push(...(data || []))
+    if (!data || data.length < 1000) break
+  }
+  return out
+}
+
 // ── Parse ESPN event into normalized object ──────────────────
 function parseEvent(event, draftedEspnIds) {
   const comp = event.competitions?.[0]
@@ -214,12 +228,10 @@ module.exports = async function handler(req, res) {
     })
 
     // 2. Load existing records
-    const { data: existingGames } = await supabase
-      .from('team_games').select('game_id').eq('season', season)
+    const existingGames = await fetchAllIds(supabase, 'team_games', season)
     const existingGameIds = new Set((existingGames || []).map(g => g.game_id))
 
-    const { data: existingEvts } = await supabase
-      .from('Scoring_Events').select('game_id').eq('season', season)
+    const existingEvts = await fetchAllIds(supabase, 'Scoring_Events', season)
     const existingEventIds = new Set((existingEvts || []).map(e => e.game_id))
 
     // 3. Fetch all games from ESPN
@@ -360,7 +372,7 @@ module.exports = async function handler(req, res) {
 
     // 7. Write new game rows
     if (newGameRows.length > 0) {
-      const { error } = await supabase.from('team_games').insert(newGameRows)
+      const { error } = await supabase.from('team_games').upsert(newGameRows, { onConflict: 'game_id', ignoreDuplicates: true })
       if (error) throw error
       console.log(`[update-scores] Inserted ${newGameRows.length} game rows`)
     }
@@ -380,11 +392,18 @@ module.exports = async function handler(req, res) {
 
     // 9. RECONCILIATION — find team_games with points but no Scoring_Events entry
     // This catches any gaps from prior failed inserts and fixes them automatically
-    const { data: orphanedGames } = await supabase
-      .from('team_games')
-      .select('game_id, school, points_earned, week, is_cfp, is_bowl, is_conference_championship, cfp_round, is_rival, opponent_rank')
-      .eq('season', season)
-      .gt('points_earned', 0)
+    const orphanedGames = []
+    for (let from = 0; ; from += 1000) {
+      const { data: pg } = await supabase
+        .from('team_games')
+        .select('game_id, school, points_earned, week, is_cfp, is_bowl, is_conference_championship, cfp_round, is_rival, opponent_rank')
+        .eq('season', season)
+        .gt('points_earned', 0)
+        .order('game_id')
+        .range(from, from + 999)
+      orphanedGames.push(...(pg || []))
+      if (!pg || pg.length < 1000) break
+    }
 
     let reconciledCount = 0
     for (const og of (orphanedGames || [])) {
