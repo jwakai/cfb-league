@@ -193,6 +193,8 @@ function parseEvent(event, draftedEspnIds) {
     espnGameId: event.id,
     week: event.week?.number || 1,
     homeId, awayId, homeScore, awayScore, homeRank, awayRank,
+    homeName: home.team?.displayName || '', awayName: away.team?.displayName || '',
+    homeLoc: home.team?.location || '', awayLoc: away.team?.location || '',
     homeIsDrafted: draftedEspnIds.has(homeId),
     awayIsDrafted: draftedEspnIds.has(awayId),
     isCfp, isConfChamp, isBowl, cfpRound,
@@ -263,18 +265,21 @@ module.exports = async function handler(req, res) {
 
       const perspectives = []
       if (p.homeIsDrafted && espnIdToTeam[p.homeId])
-        perspectives.push({ team: espnIdToTeam[p.homeId], isHome: true, oppId: p.awayId, teamScore: p.homeScore, oppScore: p.awayScore, teamRank: p.homeRank, oppRank: p.awayRank })
+        perspectives.push({ team: espnIdToTeam[p.homeId], isHome: true, oppId: p.awayId, oppName: p.awayName, oppLoc: p.awayLoc, teamScore: p.homeScore, oppScore: p.awayScore, teamRank: p.homeRank, oppRank: p.awayRank })
       if (p.awayIsDrafted && espnIdToTeam[p.awayId])
-        perspectives.push({ team: espnIdToTeam[p.awayId], isHome: false, oppId: p.homeId, teamScore: p.awayScore, oppScore: p.homeScore, teamRank: p.awayRank, oppRank: p.homeRank })
+        perspectives.push({ team: espnIdToTeam[p.awayId], isHome: false, oppId: p.homeId, oppName: p.homeName, oppLoc: p.homeLoc, teamScore: p.awayScore, oppScore: p.homeScore, teamRank: p.awayRank, oppRank: p.homeRank })
 
-      for (const { team, isHome, oppId, teamScore, oppScore, oppRank } of perspectives) {
+      for (const { team, isHome, oppId, oppName, oppLoc, teamScore, oppScore, oppRank } of perspectives) {
         const managerId = rosterByTeamId[team.id]
         if (!managerId) continue
 
         const won = teamScore > oppScore
         const finalOppRank = oppRank ?? null
         const isRanked = finalOppRank !== null
-        const oppSchool = ESPN_ID_TO_SCHOOL[oppId]
+        // IDs in our map known to point at the wrong school: trust ESPN's own name instead
+        const BAD_OPP_IDS = new Set([2433,2199,2429,2440,2247,2229,2226,2032,2623,2638,2006,218,202,166,113,48,41,16,2449])
+        let oppSchool = ESPN_ID_TO_SCHOOL[oppId]
+        if (!oppSchool || BAD_OPP_IDS.has(Number(oppId))) oppSchool = oppLoc || oppName || oppSchool
         const isRival = oppSchool === team.rival_1 || oppSchool === team.rival_2
 
         const gameId = `${season}_${p.espnGameId}_${team.school}`
@@ -450,8 +455,38 @@ module.exports = async function handler(req, res) {
       console.log(`[reconcile] Fixed ${reconciledCount} orphaned scoring events`)
     }
 
+    // 10. APPEARANCE RECONCILIATION — build CCG / CFP appearance events from saved games
+    // (win or lose), so they can never be missed by the main loop
+    let appearanceFixed = 0
+    const { data: postGames } = await supabase
+      .from('team_games')
+      .select('school, week, is_conference_championship, is_cfp')
+      .eq('season', season)
+      .or('is_conference_championship.eq.true,is_cfp.eq.true')
+    const seenApp = new Set()
+    for (const g of (postGames || [])) {
+      const team = draftedTeams.find(t => t.school === g.school)
+      if (!team) continue
+      const managerId = rosterByTeamId[team.id]
+      if (!managerId) continue
+      const kinds = []
+      if (g.is_conference_championship) kinds.push(['ccg_app', 'conf_champ_appearance', POINTS.confChampAppearance])
+      if (g.is_cfp) kinds.push(['cfp_app', 'cfp_appearance', POINTS.cfpAppearance])
+      for (const [prefix, type, pts] of kinds) {
+        const aid = `${season}_${prefix}_${team.id}`
+        if (seenApp.has(aid) || existingEventIds.has(aid)) continue
+        seenApp.add(aid)
+        const { error } = await supabase.from('Scoring_Events').insert({
+          season, manager_id: managerId, team_id: team.id,
+          event_type: type, points: pts, week: g.week, game_id: aid,
+        })
+        if (!error) { appearanceFixed++; existingEventIds.add(aid) }
+        else console.warn(`[reconcile] appearance insert failed ${aid}:`, error.message)
+      }
+    }
+
     return res.status(200).json({
-      success: true, season,
+      success: true, season, appearanceFixed,
       newGames: newGameRows.length,
       newScoringEvents: eventsInserted,
       reconciledEvents: reconciledCount,
