@@ -359,15 +359,18 @@ function ScheduleList({ schedule, espnId, season, bonuses = [] }) {
                         background: game.result === 'W' ? '#eaf5ec' : '#fdf0ef',
                         padding: '1px 6px', borderRadius: 4
                       }}>{game.result}</span>
-                      {bonusPts > 0 && (
-                        <span style={{ fontSize: 9, color: '#c9920e', fontWeight: 700, background: '#fdf6e3', padding: '1px 5px', borderRadius: 4, whiteSpace: 'nowrap' }}>+{bonusPts} {bonusTxt}</span>
-                      )}
-                      {game.result === 'W' && game.pointsEarned > 0 && winLabel && (
+                      {(bonusPts > 0 || (game.result === 'W' && game.pointsEarned > 0 && winLabel)) && (
                         <span style={{
                           fontSize: 9, color: '#c9920e', fontWeight: 700,
                           background: '#fdf6e3', padding: '1px 5px', borderRadius: 4,
-                          whiteSpace: 'nowrap'
-                        }}>+{game.pointsEarned} {winLabel}</span>
+                          whiteSpace: 'nowrap', display: 'flex', flexDirection: 'column',
+                          alignItems: 'flex-end', lineHeight: 1.3
+                        }}>
+                          {bonusPts > 0 && <span>+{bonusPts} {bonusTxt}</span>}
+                          {game.result === 'W' && game.pointsEarned > 0 && winLabel && (
+                            <span>+{game.pointsEarned} {winLabel}</span>
+                          )}
+                        </span>
                       )}
                     </>
                   ) : (
