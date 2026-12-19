@@ -188,20 +188,19 @@ function getWinLabel(game) {
   return null
 }
 
-function ScheduleList({ schedule, espnId, season }) {
+function ScheduleList({ schedule, espnId, season, bonuses = [] }) {
   const [fullSchedule, setFullSchedule] = React.useState(null)
   const [loadingSchedule, setLoadingSchedule] = React.useState(false)
 
   useEffect(() => {
     if (!espnId || !season) return
     setLoadingSchedule(true)
-    fetch(
-      `https://site.web.api.espn.com/apis/site/v2/sports/football/college-football/teams/${espnId}/schedule?season=${season}`,
-      { headers: { 'Accept': 'application/json', 'User-Agent': 'Mozilla/5.0', 'Referer': 'https://www.espn.com/' } }
-    )
-      .then(r => r.json())
-      .then(data => {
-        const events = data.events || []
+    const url = (st) => `https://site.web.api.espn.com/apis/site/v2/sports/football/college-football/teams/${espnId}/schedule?season=${season}&seasontype=${st}`
+    const get = (st) => fetch(url(st), { headers: { 'Accept': 'application/json' } })
+      .then(r => r.json()).then(d => (d.events || []).map(ev => ({ ...ev, __st: st }))).catch(() => [])
+    Promise.all([get(2), get(3)])
+      .then(([reg, post]) => {
+        const events = [...reg, ...post]
         const parsed = events.map(e => {
           const comp = e.competitions?.[0]
           if (!comp) return null
@@ -231,7 +230,7 @@ function ScheduleList({ schedule, espnId, season }) {
           const notes = (comp.notes?.[0]?.headline || e.name || '').toLowerCase()
           const isCfp = notes.includes('cfp') || notes.includes('first round') || notes.includes('quarterfinal') || notes.includes('semifinal') || notes.includes('national championship')
           const isConfChamp = !isCfp && e.week?.number >= 14 && notes.includes('championship')
-          const isBowl = !isCfp && !isConfChamp && e.season?.type === 3
+          const isBowl = !isCfp && !isConfChamp && (e.season?.type === 3 || e.__st === 3)
           // Only show result if truly completed with valid scores
           const result = completed
             ? (me?.winner === true ? 'W' : opp?.winner === true ? 'L' : null)
@@ -245,6 +244,7 @@ function ScheduleList({ schedule, espnId, season }) {
             opponentScore: oppScore,
             isCfp, isConfChamp, isBowl,
             cfpRound: null,
+            espnGameId: String(e.id),
             date: comp.date,
             // Merge points from Supabase schedule
             pointsEarned: null,
@@ -258,36 +258,17 @@ function ScheduleList({ schedule, espnId, season }) {
       .finally(() => setLoadingSchedule(false))
   }, [espnId, season])
 
-  // Merge ESPN schedule with Supabase points data
+  // Saved Supabase games are the base (results + points). ESPN only adds games not yet saved.
   const mergedSchedule = React.useMemo(() => {
-    const base = fullSchedule || schedule || []
-    if (!fullSchedule || !schedule) return base
-    return base.map(espnGame => {
-      // Match by name first, then fall back to week-only for completed games
-      // ESPN sometimes returns wrong names for small schools (e.g. Mercer vs UL Monroe)
-      const dbGame = schedule.find(g =>
-        g.week === espnGame.week &&
-        (g.opponent === espnGame.opponent ||
-         espnGame.opponent?.includes(g.opponent) ||
-         g.opponent?.includes(espnGame.opponent))
-      ) || (espnGame.result !== null ? schedule.find(g =>
-        g.week === espnGame.week && g.result !== null
-      ) : null)
-      if (dbGame) {
-        return {
-          ...espnGame,
-          // Always prefer Supabase opponent name and data
-          opponent: dbGame.opponent,
-          schoolScore: dbGame.schoolScore ?? espnGame.schoolScore,
-          opponentScore: dbGame.opponentScore ?? espnGame.opponentScore,
-          result: dbGame.result ?? espnGame.result,
-          pointsEarned: dbGame.pointsEarned,
-          isRival: dbGame.isRival,
-          opponentRank: dbGame.opponentRank ?? espnGame.opponentRank,
-        }
-      }
-      return espnGame
+    const saved = schedule || []
+    if (!fullSchedule) return saved
+    const savedIds = new Set(saved.map(g => g.espnGameId).filter(Boolean))
+    const extras = fullSchedule.filter(e => {
+      if (savedIds.has(e.espnGameId)) return false
+      return !saved.some(g => g.week === e.week && !!g.isCfp === !!e.isCfp && !!g.isBowl === !!e.isBowl &&
+        (g.opponent === e.opponent || e.opponent?.includes(g.opponent) || g.opponent?.includes(e.opponent)))
     })
+    return [...saved, ...extras]
   }, [fullSchedule, schedule])
 
   if (loadingSchedule) {
@@ -325,6 +306,10 @@ function ScheduleList({ schedule, espnId, season }) {
             : game.isCfp ? 'CFP'
             : `Wk ${game.week}`
           const winLabel = getWinLabel(game)
+          const firstCfpIdx = arr.findIndex(g => g.isCfp)
+          const bonusPts = (game.isConfChamp ? (bonuses.find(b => b.type === 'conf_champ_appearance')?.points || 0) : 0)
+            + (game.isCfp && i === firstCfpIdx ? (bonuses.find(b => b.type === 'cfp_appearance')?.points || 0) : 0)
+          const bonusTxt = game.isConfChamp ? 'CCG Appearance' : 'CFP Appearance'
           return (
             <div key={i}>
               {showDivider && (
@@ -374,6 +359,9 @@ function ScheduleList({ schedule, espnId, season }) {
                         background: game.result === 'W' ? '#eaf5ec' : '#fdf0ef',
                         padding: '1px 6px', borderRadius: 4
                       }}>{game.result}</span>
+                      {bonusPts > 0 && (
+                        <span style={{ fontSize: 9, color: '#c9920e', fontWeight: 700, background: '#fdf6e3', padding: '1px 5px', borderRadius: 4, whiteSpace: 'nowrap' }}>+{bonusPts} {bonusTxt}</span>
+                      )}
                       {game.result === 'W' && game.pointsEarned > 0 && winLabel && (
                         <span style={{
                           fontSize: 9, color: '#c9920e', fontWeight: 700,
@@ -504,7 +492,7 @@ function TeamRow({ team, openTeam, setOpenTeam, season }) {
             <div style={{ fontSize: 8, fontWeight: 600, letterSpacing: '0.08em', textTransform: 'uppercase', color: 'var(--text-secondary)', marginBottom: 8 }}>
               Schedule
             </div>
-            <ScheduleList schedule={team.schedule} espnId={TEAM_ESPN_IDS[team.school]} season={season} />
+            <ScheduleList schedule={team.schedule} espnId={TEAM_ESPN_IDS[team.school]} season={season} bonuses={team.bonuses} />
           </div>
         </div>
       )}
@@ -715,7 +703,7 @@ function GlobalTeamRow({ team, managerName, rank, season }) {
             <div style={{ fontSize: 8, fontWeight: 600, letterSpacing: '0.08em', textTransform: 'uppercase', color: 'var(--text-secondary)', marginBottom: 8 }}>
               Schedule
             </div>
-            <ScheduleList schedule={team.schedule} espnId={TEAM_ESPN_IDS[team.school]} season={season} />
+            <ScheduleList schedule={team.schedule} espnId={TEAM_ESPN_IDS[team.school]} season={season} bonuses={team.bonuses} />
           </div>
         </div>
       )}
