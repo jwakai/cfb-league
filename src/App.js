@@ -32,7 +32,15 @@ const POWER_FOUR_SCHOOLS = [
 const POWER_FOUR_IDS = new Set(POWER_FOUR_SCHOOLS.map(s => TEAM_ESPN_IDS[s]).filter(Boolean))
 
 // liveRanks: { espnTeamId: rank } for the top 25. Returns the projected field.
-function projectCfpField(liveRanks) {
+// Official 2026 CFP field (ESPN team ids), set once the bracket was announced.
+// Seeds 1-4 (byes): Georgia, Utah, Notre Dame, Wake Forest
+// Seeds 5-12: Texas, Tennessee, Miami, BYU, Indiana, Texas Tech, Iowa, Boise State
+const OFFICIAL_CFP_FIELD_2026 = [61, 254, 87, 154, 251, 2633, 2390, 252, 84, 2641, 2294, 68]
+
+function projectCfpField(liveRanks, season) {
+  if (season === 2026 && OFFICIAL_CFP_FIELD_2026.length === CFP_FIELD_SIZE) {
+    return { field: new Set(OFFICIAL_CFP_FIELD_2026), g6Id: 68, g6Rank: 12 }
+  }
   const ranked = Object.entries(liveRanks)
     .map(([id, rank]) => ({ id: Number(id), rank }))
     .sort((a, b) => a.rank - b.rank)
@@ -150,7 +158,7 @@ export default function App() {
       const liveRanks = espnScoreboard?.rankings?.ranks || {}
       const rankPoll = espnScoreboard?.rankings?.poll || null
       const haveLiveRanks = Object.keys(liveRanks).length > 0
-      const cfpProjection = rankPoll === 'cfp' ? projectCfpField(liveRanks) : null
+      const cfpProjection = rankPoll === 'cfp' ? projectCfpField(liveRanks, season) : null
 
       const managerMap = {}
       managers.forEach(mgr => {
