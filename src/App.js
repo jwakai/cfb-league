@@ -231,7 +231,9 @@ export default function App() {
             cfpRound: g.cfp_round,
             isRival: g.is_rival,
             pointsEarned: g.points_earned,
+            espnGameId: String(g.game_id || '').split('_')[1] || null,
           })),
+          bonuses: [],
         })
       })
 
@@ -240,7 +242,12 @@ export default function App() {
         if (!mgr) return
         mgr.totalPoints += event.points || 0
         const team = mgr.teams.find(t => t.id === event.team_id)
-        if (team) team.points += event.points || 0
+        if (team) {
+          team.points += event.points || 0
+          if (['conf_champ_appearance','cfp_appearance','cfp_bye'].includes(event.event_type)) {
+            team.bonuses.push({ type: event.event_type, points: event.points || 0 })
+          }
+        }
       })
 
       Object.values(managerMap).forEach(mgr => {
