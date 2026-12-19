@@ -343,7 +343,6 @@ module.exports = async function handler(req, res) {
             newScoringEvents.push({ season, manager_id: managerId, team_id: team.id,
               event_type: 'conf_champ_appearance', points: POINTS.confChampAppearance,
               week: p.week, game_id: aid })
-            existingEventIds.add(aid)
           }
         }
 
@@ -355,22 +354,25 @@ module.exports = async function handler(req, res) {
             newScoringEvents.push({ season, manager_id: managerId, team_id: team.id,
               event_type: 'cfp_appearance', points: POINTS.cfpAppearance,
               week: p.week, game_id: aid })
-            existingEventIds.add(aid)
           }
         }
       }
     }
 
     // 6. CFP bye — in playoff but no first-round game
+    // Teams that already played a first-round game in an earlier run must not get a bye
+    const { data: r1Games } = await supabase
+      .from('team_games').select('school').eq('season', season).eq('cfp_round', 'firstround')
+    const r1Schools = new Set((r1Games || []).map(g => g.school))
     for (const [teamIdStr, { managerId, rounds }] of Object.entries(cfpTeamRounds)) {
       const teamId = Number(teamIdStr)
-      if (!rounds.includes('firstround')) {
+      const teamSchool = draftedTeams.find(t => t.id === teamId)?.school
+      if (!rounds.includes('firstround') && !r1Schools.has(teamSchool)) {
         const bid = `${season}_cfp_bye_${teamId}`
         if (!existingEventIds.has(bid)) {
           newScoringEvents.push({ season, manager_id: managerId, team_id: teamId,
             event_type: 'cfp_bye', points: POINTS.cfpFirstRoundBye,
             week: 16, game_id: bid })
-          existingEventIds.add(bid)
         }
       }
     }
